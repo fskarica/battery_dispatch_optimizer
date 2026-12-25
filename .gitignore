@@ -1,0 +1,10 @@
+# Compiled binaries
+*.exe
+*.o
+*.obj
+
+# Build directories
+build/
+
+# Local editor settings
+.vscode/
