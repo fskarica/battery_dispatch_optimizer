@@ -13,6 +13,13 @@ class Battery {
 private:
     BatterySpec spec{};
     double storedEnergyMWh = 0.0;
+
+public:
+    Battery(const BatterySpec& batterySpec, double initialEnergyMWh);
+    double getStoredEnergyMWh() const;
+    double getCapacityMWh() const;
+    double getRemainingCapacityMWh() const;
+    double getStateOfCharge() const;
 };
 
 double calculateProfit(

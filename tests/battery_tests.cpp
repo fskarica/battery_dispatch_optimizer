@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <iostream>
 #include <iterator>
+#include <limits>
+#include <stdexcept>
 #include <string>
 
 struct TestCase {
@@ -25,6 +27,32 @@ bool runTest(const TestCase& test) {
     return false;
 }
 
+struct ConstructorTest {
+    std::string name;
+    BatterySpec spec;
+    double initialEnergyMWh;
+    bool shouldAccept;
+};
+
+bool runConstructorTest(const ConstructorTest& test) {
+    bool accepted = true;
+    try {
+        const Battery battery(test.spec, test.initialEnergyMWh);
+    } catch (const std::invalid_argument&) {
+        accepted = false;
+    }
+
+    if (accepted == test.shouldAccept) {
+        std::cout << "[PASS] " << test.name << '\n';
+        return true;
+    }
+
+    std::cout << "[FAIL] " << test.name << '\n';
+    std::cout << "       Expected: " << (test.shouldAccept ? "valid battery" : "std::invalid_argument") << '\n';
+    std::cout << "       Actual:   " << (accepted ? "valid battery" : "std::invalid_argument") << '\n';
+    return false;
+}
+
 int main() {
     const BatterySpec spec = {
         .capacityMWh = 2.0,
@@ -34,7 +62,17 @@ int main() {
         .dischargeEfficiency = 0.95
     };
 
+    const Battery battery(spec, 1.5);
+    const Battery secondBattery(spec, 0.4);
+
     const TestCase tests[] = {
+        // Each battery has its own stored energy. State of charge is a fraction.
+        {"Stored energy in MWh",      battery.getStoredEnergyMWh(),               1.5},
+        {"Capacity in MWh",           battery.getCapacityMWh(),                   2.0},
+        {"Remaining capacity in MWh", battery.getRemainingCapacityMWh(),          0.5},
+        {"State of charge",           battery.getStateOfCharge(),                 0.75},
+        {"Second battery charge",     secondBattery.getStateOfCharge(),           0.2},
+
         // Profit in euros
         {"Standard profitable trade", calculateProfit(1, 40, 100, 0.95, 0.95),    50.25},
         {"Loss due to efficiency",    calculateProfit(1, 100, 105, 0.95, 0.95),   -5.2375},
@@ -51,10 +89,55 @@ int main() {
         {"Full battery",              maxChargeFromGridMWh(spec, 2.0, 1.0),       0.0}
     };
 
-    const auto totalTests = std::size(tests);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const ConstructorTest constructorTests[] = {
+        // Each row gives the name, spec, initial energy (MWh) and whether construction should succeed.
+        // BatterySpec fields are capacity, charge MW, discharge MW, charge efficiency and discharge efficiency.
+        {"Start empty",                      spec,                             0.0, true},
+        {"Start full",                       spec,                             2.0, true},
+        {"Negative initial energy",          spec,                            -0.1, false},
+        {"Start above capacity",             spec,                             2.1, false},
+        {"Zero capacity",                    { 0.0,  1.0,  1.0,  0.95,  0.95}, 0.0, false},
+        {"Zero charge power",                { 2.0,  0.0,  1.0,  0.95,  0.95}, 1.0, false},
+        {"Zero discharge power",             { 2.0,  1.0,  0.0,  0.95,  0.95}, 1.0, false},
+        {"Zero charge efficiency",           { 2.0,  1.0,  1.0,   0.0,  0.95}, 1.0, false},
+        {"Zero discharge efficiency",        { 2.0,  1.0,  1.0,  0.95,   0.0}, 1.0, false},
+        {"Charge efficiency of one",         { 2.0,  1.0,  1.0,   1.0,  0.95}, 1.0, true},
+        {"Charge efficiency above one",      { 2.0,  1.0,  1.0,  1.01,  0.95}, 1.0, false},
+        {"Discharge efficiency of one",      { 2.0,  1.0,  1.0,  0.95,   1.0}, 1.0, true},
+        {"Discharge efficiency above one",   { 2.0,  1.0,  1.0,  0.95,  1.01}, 1.0, false},
+
+        {"NaN capacity",                     { nan,  1.0,  1.0,  0.95,  0.95}, 1.0, false},
+        {"NaN charge power",                 { 2.0,  nan,  1.0,  0.95,  0.95}, 1.0, false},
+        {"NaN discharge power",              { 2.0,  1.0,  nan,  0.95,  0.95}, 1.0, false},
+        {"NaN charge efficiency",            { 2.0,  1.0,  1.0,   nan,  0.95}, 1.0, false},
+        {"NaN discharge efficiency",         { 2.0,  1.0,  1.0,  0.95,   nan}, 1.0, false},
+        {"NaN initial energy",               spec,                             nan, false},
+
+        {"+Inf capacity",                    { inf,  1.0,  1.0,  0.95,  0.95}, 1.0, false},
+        {"+Inf charge power",                { 2.0,  inf,  1.0,  0.95,  0.95}, 1.0, false},
+        {"+Inf discharge power",             { 2.0,  1.0,  inf,  0.95,  0.95}, 1.0, false},
+        {"+Inf charge efficiency",           { 2.0,  1.0,  1.0,   inf,  0.95}, 1.0, false},
+        {"+Inf discharge efficiency",        { 2.0,  1.0,  1.0,  0.95,   inf}, 1.0, false},
+        {"+Inf initial energy",              spec,                             inf, false},
+
+        {"-Inf capacity",                    {-inf,  1.0,  1.0,  0.95,  0.95}, 1.0, false},
+        {"-Inf charge power",                { 2.0, -inf,  1.0,  0.95,  0.95}, 1.0, false},
+        {"-Inf discharge power",             { 2.0,  1.0, -inf,  0.95,  0.95}, 1.0, false},
+        {"-Inf charge efficiency",           { 2.0,  1.0,  1.0,  -inf,  0.95}, 1.0, false},
+        {"-Inf discharge efficiency",        { 2.0,  1.0,  1.0,  0.95,  -inf}, 1.0, false},
+        {"-Inf initial energy",              spec,                            -inf, false},
+    };
+
+    const auto totalTests = std::size(tests) + std::size(constructorTests);
     std::size_t failedTests = 0;
     for (const TestCase& test : tests) {
         failedTests += !runTest(test);
+    }
+
+    for (const ConstructorTest& test : constructorTests) {
+        failedTests += !runConstructorTest(test);
     }
 
     std::cout << '\n' << (totalTests - failedTests) << "/" << totalTests << " tests passed.\n";
