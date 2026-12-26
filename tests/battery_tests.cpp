@@ -72,12 +72,11 @@ void printFlow(const std::optional<EnergyFlow>& flow) {
     }
 }
 
-bool runEnergyFlowTest(const EnergyFlowTest& test) {
-    const auto actual = calculateEnergyFlow(
-        test.spec, test.currentEnergyMWh, test.targetEnergyMWh, test.durationHours
-    );
-    const auto& expected = test.expected;
-
+bool checkFlow(
+    const std::string& name,
+    const std::optional<EnergyFlow>& actual,
+    const std::optional<EnergyFlow>& expected
+) {
     bool passed = !actual && !expected;
     if (actual && expected) {
         passed = std::abs(actual->boughtMWh - expected->boughtMWh) <= testTolerance &&
@@ -85,17 +84,32 @@ bool runEnergyFlowTest(const EnergyFlowTest& test) {
     }
 
     if (passed) {
-        std::cout << "[PASS] " << test.name << '\n';
+        std::cout << "[PASS] " << name << '\n';
         return true;
     }
 
-    std::cout << "[FAIL] " << test.name << '\n';
+    std::cout << "[FAIL] " << name << '\n';
     std::cout << "       Expected: ";
     printFlow(expected);
     std::cout << "       Actual:   ";
     printFlow(actual);
     return false;
 }
+
+bool runEnergyFlowTest(const EnergyFlowTest& test) {
+    const auto actual = calculateEnergyFlow(
+        test.spec, test.currentEnergyMWh, test.targetEnergyMWh, test.durationHours
+    );
+    return checkFlow(test.name, actual, test.expected);
+}
+
+struct ApplyStep {
+    std::string name;
+    double targetEnergyMWh;
+    double durationHours;
+    std::optional<EnergyFlow> expectedFlow;
+    double expectedStoredEnergyMWh;
+};
 
 int main() {
     const BatterySpec spec = {
@@ -210,7 +224,18 @@ int main() {
         {"Infinite duration",           spec,  1.0, 1.0, inf, std::nullopt},
     };
 
-    const auto totalTests = std::size(tests) + std::size(constructorTests) + std::size(flowTests);
+    // Run in order on one battery. Each step checks both the grid flow and the stored energy.
+    Battery cyclingBattery(spec, 0.0);
+    const ApplyStep steps[] = {
+        {"Charge from empty",     0.95, 1.0, EnergyFlow{1.0, 0.0},    0.95},
+        {"Reject overfill",       2.10, 2.0, std::nullopt,            0.95},
+        {"Reject fast discharge", 0.00, 0.5, std::nullopt,            0.95},
+        {"Idle after rejection",  0.95, 1.0, EnergyFlow{0.0, 0.0},    0.95},
+        {"Discharge to empty",    0.00, 1.0, EnergyFlow{0.0, 0.9025}, 0.00}
+    };
+
+    const auto totalTests = std::size(tests) + std::size(constructorTests)
+                          + std::size(flowTests) + 2 * std::size(steps);
     std::size_t failedTests = 0;
     for (const TestCase& test : tests) {
         failedTests += !runTest(test);
@@ -222,6 +247,14 @@ int main() {
 
     for (const EnergyFlowTest& test : flowTests) {
         failedTests += !runEnergyFlowTest(test);
+    }
+
+    for (const ApplyStep& step : steps) {
+        const auto flow = cyclingBattery.apply(step.targetEnergyMWh, step.durationHours);
+        failedTests += !checkFlow(step.name + " (flow)", flow, step.expectedFlow);
+        failedTests += !runTest({
+            step.name + " (stored energy)", cyclingBattery.getStoredEnergyMWh(), step.expectedStoredEnergyMWh
+        });
     }
 
     std::cout << '\n' << (totalTests - failedTests) << "/" << totalTests << " tests passed.\n";

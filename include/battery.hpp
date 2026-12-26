@@ -27,6 +27,10 @@ public:
     double getCapacityMWh() const;
     double getRemainingCapacityMWh() const;
     double getStateOfCharge() const;
+    std::optional<EnergyFlow> apply(
+        double targetEnergyMWh,
+        double durationHours
+    );
 };
 
 // Assumes a valid spec. Impossible transitions return nullopt. Idling returns zero flows.

@@ -1,5 +1,6 @@
 #include "battery.hpp"
 
+#include <iomanip>
 #include <iostream>
 
 int main() {
@@ -11,12 +12,38 @@ int main() {
         .dischargeEfficiency = 0.95
     };
 
-    const double storedEnergyMWh = 1.81;
-    const double durationHours = 1.0;
-    const double purchaseMWh = maxChargeFromGridMWh(spec, storedEnergyMWh, durationHours);
+    Battery battery(spec, 0.0);
 
-    std::cout << "Stored energy: " << storedEnergyMWh << " MWh\n";
-    std::cout << "Maximum purchase over " << durationHours << " h: " << purchaseMWh << " MWh\n";
-    std::cout << "Energy after charging: "
-              << storedEnergyMWh + purchaseMWh * spec.chargeEfficiency << " MWh\n";
+    constexpr double buyPriceEurPerMWh = 40.0;
+    constexpr double sellPriceEurPerMWh = 100.0;
+
+    const auto chargeFlow = battery.apply(0.95, 1.0);
+    if (!chargeFlow) {
+        std::cerr << "Charging failed.\n";
+        return 1;
+    }
+
+    const auto dischargeFlow = battery.apply(0.0, 1.0);
+    if (!dischargeFlow) {
+        std::cerr << "Discharging failed.\n";
+        return 1;
+    }
+
+    // The battery starts and ends empty, so the difference is the energy lost.
+    const double energyLostMWh = chargeFlow->boughtMWh - dischargeFlow->soldMWh;
+    const double purchaseCostEur = chargeFlow->boughtMWh * buyPriceEurPerMWh;
+    const double sellingRevenueEur = dischargeFlow->soldMWh * sellPriceEurPerMWh;
+    const double profitEur = sellingRevenueEur - purchaseCostEur;
+
+    std::cout << std::fixed << std::setprecision(4)
+              << "Energy purchased: " << chargeFlow->boughtMWh << " MWh\n"
+              << "Energy sold: " << dischargeFlow->soldMWh << " MWh\n"
+              << "Energy lost: " << energyLostMWh << " MWh\n"
+              << "Final stored energy: " << battery.getStoredEnergyMWh() << " MWh\n\n"
+              << std::setprecision(2)
+              << "Purchase cost: " << purchaseCostEur << " EUR\n"
+              << "Selling revenue: " << sellingRevenueEur << " EUR\n"
+              << "Profit: " << profitEur << " EUR\n";
+
+    return 0;
 }

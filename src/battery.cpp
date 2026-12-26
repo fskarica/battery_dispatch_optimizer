@@ -48,6 +48,17 @@ double Battery::getStateOfCharge() const {
     return storedEnergyMWh / spec.capacityMWh;
 }
 
+std::optional<EnergyFlow> Battery::apply(
+    double targetEnergyMWh,
+    double durationHours
+) {
+    const auto energyFlow = calculateEnergyFlow(spec, storedEnergyMWh, targetEnergyMWh, durationHours);
+    if (energyFlow) {
+        storedEnergyMWh = targetEnergyMWh;
+    }
+    return energyFlow;
+}
+
 std::optional<EnergyFlow> calculateEnergyFlow(
     const BatterySpec& spec,
     double currentEnergyMWh,
