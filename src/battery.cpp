@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <cmath>
+#include <optional>
 
 Battery::Battery(
     const BatterySpec& batterySpec,
@@ -47,16 +48,55 @@ double Battery::getStateOfCharge() const {
     return storedEnergyMWh / spec.capacityMWh;
 }
 
+std::optional<EnergyFlow> calculateEnergyFlow(
+    const BatterySpec& spec,
+    double currentEnergyMWh,
+    double targetEnergyMWh,
+    double durationHours
+) {
+    if (!std::isfinite(currentEnergyMWh) || currentEnergyMWh < 0.0 || currentEnergyMWh > spec.capacityMWh) {
+        return std::nullopt;
+    }
+    if (!std::isfinite(targetEnergyMWh) || targetEnergyMWh < 0.0 || targetEnergyMWh > spec.capacityMWh) {
+        return std::nullopt;
+    }
+    if (!std::isfinite(durationHours) || durationHours <= 0.0) {
+        return std::nullopt;
+    }
+
+    // Compare grid energy on both sides, allowing for rounding at the power limit.
+    constexpr double gridLimitToleranceMWh = 1e-9;
+    EnergyFlow energyFlow{};
+
+    if (targetEnergyMWh > currentEnergyMWh) {
+        energyFlow.boughtMWh = (targetEnergyMWh - currentEnergyMWh) / spec.chargeEfficiency;
+        const double maxBoughtMWh = maxChargeFromGridMWh(spec, currentEnergyMWh, durationHours);
+        if (!std::isfinite(energyFlow.boughtMWh) ||
+            energyFlow.boughtMWh > maxBoughtMWh + gridLimitToleranceMWh) {
+            return std::nullopt;
+        }
+    } else if (targetEnergyMWh < currentEnergyMWh) {
+        energyFlow.soldMWh = (currentEnergyMWh - targetEnergyMWh) * spec.dischargeEfficiency;
+        const double maxSoldMWh = maxDischargeToGridMWh(spec, currentEnergyMWh, durationHours);
+        if (energyFlow.soldMWh > maxSoldMWh + gridLimitToleranceMWh) {
+            return std::nullopt;
+        }
+    }
+
+    return energyFlow;
+}
+
 double calculateProfit(
-    double energyBought,
-    double buyPrice,
-    double sellPrice,
+    double boughtMWh,
+    double buyPriceEurPerMWh,
+    double sellPriceEurPerMWh,
     double chargeEfficiency,
     double dischargeEfficiency
 ) {
-    const double purchaseCost = energyBought * buyPrice;
-    const double sellingRevenue = energyBought * chargeEfficiency * dischargeEfficiency * sellPrice;
-    return sellingRevenue - purchaseCost;
+    const double purchaseCostEur = boughtMWh * buyPriceEurPerMWh;
+    const double soldMWh = boughtMWh * chargeEfficiency * dischargeEfficiency;
+    const double sellingRevenueEur = soldMWh * sellPriceEurPerMWh;
+    return sellingRevenueEur - purchaseCostEur;
 }
 
 double maxChargeFromGridMWh(
@@ -69,4 +109,14 @@ double maxChargeFromGridMWh(
     // Both limits must be measured at the grid connection, before charging losses.
     const double gridEnergyToFillMWh = remainingCapacityMWh / spec.chargeEfficiency;
     return std::min(powerLimitMWh, gridEnergyToFillMWh);
+}
+
+double maxDischargeToGridMWh(
+    const BatterySpec& spec,
+    double storedEnergyMWh,
+    double durationHours
+) {
+    const double powerLimitMWh = spec.maxDischargePowerMW * durationHours;
+    const double availableGridEnergyMWh = storedEnergyMWh * spec.dischargeEfficiency;
+    return std::min(powerLimitMWh, availableGridEnergyMWh);
 }

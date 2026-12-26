@@ -5,8 +5,11 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
+
+constexpr double testTolerance = 1e-9;
 
 struct TestCase {
     std::string name;
@@ -15,8 +18,7 @@ struct TestCase {
 };
 
 bool runTest(const TestCase& test) {
-    const double EPS = 1e-6;
-    if (std::abs(test.actual - test.expected) <= EPS) {
+    if (std::abs(test.actual - test.expected) <= testTolerance) {
         std::cout << "[PASS] " << test.name << '\n';
         return true;
     }
@@ -53,6 +55,48 @@ bool runConstructorTest(const ConstructorTest& test) {
     return false;
 }
 
+struct EnergyFlowTest {
+    std::string name;
+    BatterySpec spec;
+    double currentEnergyMWh;
+    double targetEnergyMWh;
+    double durationHours;
+    std::optional<EnergyFlow> expected;
+};
+
+void printFlow(const std::optional<EnergyFlow>& flow) {
+    if (flow) {
+        std::cout << "bought " << flow->boughtMWh << " MWh, sold " << flow->soldMWh << " MWh\n";
+    } else {
+        std::cout << "invalid transition\n";
+    }
+}
+
+bool runEnergyFlowTest(const EnergyFlowTest& test) {
+    const auto actual = calculateEnergyFlow(
+        test.spec, test.currentEnergyMWh, test.targetEnergyMWh, test.durationHours
+    );
+    const auto& expected = test.expected;
+
+    bool passed = !actual && !expected;
+    if (actual && expected) {
+        passed = std::abs(actual->boughtMWh - expected->boughtMWh) <= testTolerance &&
+                 std::abs(actual->soldMWh - expected->soldMWh) <= testTolerance;
+    }
+
+    if (passed) {
+        std::cout << "[PASS] " << test.name << '\n';
+        return true;
+    }
+
+    std::cout << "[FAIL] " << test.name << '\n';
+    std::cout << "       Expected: ";
+    printFlow(expected);
+    std::cout << "       Actual:   ";
+    printFlow(actual);
+    return false;
+}
+
 int main() {
     const BatterySpec spec = {
         .capacityMWh = 2.0,
@@ -86,7 +130,10 @@ int main() {
         {"Empty battery",             maxChargeFromGridMWh(spec, 0.0, 1.0),       1.0},
         {"Half-hour interval",        maxChargeFromGridMWh(spec, 0.0, 0.5),       0.5},
         {"Nearly full battery",       maxChargeFromGridMWh(spec, 1.81, 1.0),      0.2},
-        {"Full battery",              maxChargeFromGridMWh(spec, 2.0, 1.0),       0.0}
+        {"Full battery",              maxChargeFromGridMWh(spec, 2.0, 1.0),       0.0},
+        {"Discharge from empty",      maxDischargeToGridMWh(spec, 0.0, 1.0),      0.0},
+        {"Discharge storage limit",   maxDischargeToGridMWh(spec, 0.5, 1.0),      0.475},
+        {"Discharge half-hour limit", maxDischargeToGridMWh(spec, 2.0, 0.5),      0.5}
     };
 
     const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -130,7 +177,40 @@ int main() {
         {"-Inf initial energy",              spec,                            -inf, false},
     };
 
-    const auto totalTests = std::size(tests) + std::size(constructorTests);
+    const BatterySpec asymmetric{2.0, 1.0, 0.4, 0.9, 0.8};
+    const EnergyFlowTest flowTests[] = {
+        // Name, spec, current MWh, target MWh, hours, expected grid purchases and sales in MWh
+        {"Idle",                        spec, 1.0, 1.0,   1.0, EnergyFlow{0.0, 0.0}},
+        {"Charge with losses",          spec, 1.0, 1.5,   1.0, EnergyFlow{0.52631578947, 0.0}},
+        {"Charge at half-hour limit",   spec, 1.0, 1.475, 0.5, EnergyFlow{0.5, 0.0}},
+        {"Charge exceeds grid limit",   spec, 0.0, 1.0,   1.0, std::nullopt},
+        {"Discharge with losses",       spec, 1.0, 0.5,   1.0, EnergyFlow{0.0, 0.475}},
+        {"Discharge exceeds limit",     spec, 2.0, 0.0,   1.0, std::nullopt},
+        {"Empty over two hours",        spec, 2.0, 0.0,   2.0, EnergyFlow{0.0, 1.9}},
+
+        // Allow tiny rounding errors at the grid limit but reject larger excesses.
+        {"Discharge rounding at limit", spec, 1.0, 0.5, 0.475 - 5e-10, EnergyFlow{0.0, 0.475}},
+        {"Discharge beyond tolerance",  spec, 1.0, 0.5, 0.475 - 2e-9,  std::nullopt},
+        {"Charge beyond tolerance",     spec, 0.0, 0.475, 0.5 - 2e-9,  std::nullopt},
+
+        // Discharge is limited to 0.4 MW at the grid. Removing 0.5 MWh delivers 0.4 MWh.
+        {"Discharge at grid limit",     asymmetric, 1.0, 0.5, 1.0, EnergyFlow{0.0, 0.4}},
+        {"Lower discharge power",       asymmetric, 1.0, 0.4, 1.0, std::nullopt},
+        {"Higher charge power",         asymmetric, 0.0, 0.9, 1.0, EnergyFlow{1.0, 0.0}},
+
+        {"Start below zero",            spec, -0.1, 0.0, 1.0, std::nullopt},
+        {"Start over capacity",         spec,  2.1, 2.0, 1.0, std::nullopt},
+        {"Target below zero",           spec,  0.0,-0.1, 1.0, std::nullopt},
+        {"Target over capacity",        spec,  2.0, 2.1, 1.0, std::nullopt},
+        {"Idle for zero hours",         spec,  1.0, 1.0, 0.0, std::nullopt},
+        {"Negative duration",           spec,  1.0, 1.0,-1.0, std::nullopt},
+        {"NaN current level",           spec,  nan, 1.0, 1.0, std::nullopt},
+        {"NaN target level",            spec,  1.0, nan, 1.0, std::nullopt},
+        {"NaN duration",                spec,  1.0, 1.0, nan, std::nullopt},
+        {"Infinite duration",           spec,  1.0, 1.0, inf, std::nullopt},
+    };
+
+    const auto totalTests = std::size(tests) + std::size(constructorTests) + std::size(flowTests);
     std::size_t failedTests = 0;
     for (const TestCase& test : tests) {
         failedTests += !runTest(test);
@@ -138,6 +218,10 @@ int main() {
 
     for (const ConstructorTest& test : constructorTests) {
         failedTests += !runConstructorTest(test);
+    }
+
+    for (const EnergyFlowTest& test : flowTests) {
+        failedTests += !runEnergyFlowTest(test);
     }
 
     std::cout << '\n' << (totalTests - failedTests) << "/" << totalTests << " tests passed.\n";
